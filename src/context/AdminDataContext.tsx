@@ -45,8 +45,14 @@ import {
 } from '../services/mockData';
 import { ToastContainer, ToastItem, ToastType } from '../components/common/Toast';
 import { ConfirmModal, ConfirmDialogState } from '../components/common/ConfirmModal';
-import { db, rtdb, auth, signInWithEmailAndPassword, signOut, collection, doc, setDoc, deleteDoc, updateDoc, onSnapshot, writeBatch, ref, rtdbSet, onValue, ADMIN_IDENTIFIER } from '../services/firebase';
+import { db, rtdb, auth, signInWithEmailAndPassword, signOut, collection, doc, getDoc, getDocs, setDoc, deleteDoc, updateDoc, onSnapshot, writeBatch, ref, rtdbSet, rtdbGet, rtdbUpdate, onValue, ADMIN_IDENTIFIER } from '../services/firebase';
 import { deduplicateStudentProfiles } from '../utils/studentDedup';
+import { 
+  DEFAULT_SYSTEM_SECURITY_KEY, 
+  resolveEffectiveSecurityKey, 
+  verifySecurityKey, 
+  RemoteSecurityKeySnapshot 
+} from '../utils/systemControlConfig';
 
 const toSafeKey = (str: string) => (str || '').trim().replace(/[.@#$[\]]/g, '_');
 const toSafeEmailKey = (str: string) => (str || '').toLowerCase().trim().replace(/[.@#$[\]]/g, '_');
@@ -56,6 +62,15 @@ interface AdminDataContextType {
   adminEmail: string;
   loginAdmin: (password: string) => Promise<boolean>;
   logoutAdmin: () => void;
+  // ⚡ System Control & Security (Shutdown & Leaderboard Reset)
+  isSystemShutdown: boolean;
+  isResettingLeaderboard: boolean;
+  systemSecurityKey: string;
+  leaderboardResetAt: number;
+  verifySystemSecurityKey: (enteredKey: string) => Promise<boolean>;
+  setSystemShutdown: (enabled: boolean) => Promise<boolean>;
+  resetAllLeaderboardXp: () => Promise<boolean>;
+  loginAdminDirectFromShutdown: (key: string) => Promise<boolean>;
   // Firebase status
   isFirebaseLive: boolean;
   syncStatus: string;
@@ -246,6 +261,16 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Tracks deleted mentor IDs and names to guarantee immediate UI updates without race condition flicker
   const deletedMentorIds = useRef<Set<string>>(new Set());
   const deletedMentorNames = useRef<Set<string>>(new Set());
+
+  // ⚡ System Security Key, System Shutdown & Leaderboard Reset State
+  const [isSystemShutdown, setIsSystemShutdown] = useState<boolean>(() => {
+    return localStorage.getItem('kcet_admin_system_shutdown') === 'true';
+  });
+  const [isResettingLeaderboard, setIsResettingLeaderboard] = useState<boolean>(false);
+  const [systemSecurityKey, setSystemSecurityKey] = useState<string>(() => {
+    return localStorage.getItem('kcet_admin_security_key') || DEFAULT_SYSTEM_SECURITY_KEY;
+  });
+  const [leaderboardResetAt, setLeaderboardResetAt] = useState<number>(0);
 
   // Real-time Firestore snapshot synchronization
   useEffect(() => {
@@ -908,6 +933,143 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       } catch (e) {
         console.warn('Could not attach RTDB /user_premium listener:', e);
       }
+
+      // 19. Seed System Security Key If Missing
+      const ensureSystemSecurityKeySeeded = async () => {
+        try {
+          const secDoc = await getDoc(doc(db, 'admin_config', 'security'));
+          const existingSecKey = secDoc.exists() ? (secDoc.data()?.securityKey || secDoc.data()?.pin) : null;
+          if (!secDoc.exists() || !existingSecKey) {
+            const seedKey = DEFAULT_SYSTEM_SECURITY_KEY;
+            const payload = {
+              securityKey: seedKey,
+              pin: seedKey,
+              securityKeyUpdatedAtMillis: Date.now()
+            };
+            await setDoc(doc(db, 'admin_config', 'security'), payload, { merge: true });
+            await rtdbUpdate(ref(rtdb, 'admin_config'), {
+              securityKey: seedKey,
+              pin: seedKey,
+              securityKeyUpdatedAtMillis: Date.now()
+            });
+          }
+        } catch (e) {
+          console.warn('Notice seeding system security key:', e);
+        }
+      };
+      ensureSystemSecurityKeySeeded();
+
+      // 20. Real-time Listener for Firestore admin_config/system_status
+      try {
+        unsubs.push(onSnapshot(doc(db, 'admin_config', 'system_status'), (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            const isShut = !!data?.isShutdown;
+            setIsSystemShutdown(isShut);
+            localStorage.setItem('kcet_admin_system_shutdown', String(isShut));
+          }
+        }, (err) => console.warn('Firestore system_status listener notice:', err)));
+      } catch (e) {
+        console.warn('Could not attach Firestore system_status listener:', e);
+      }
+
+      // 21. Real-time Listener for Firestore admin_config/security
+      try {
+        unsubs.push(onSnapshot(doc(db, 'admin_config', 'security'), (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            const secKey = (data?.securityKey || data?.security_key || data?.pin || data?.admin_pin || '').toString().trim();
+            const pin = (data?.pin || data?.admin_pin || '').toString().trim();
+            const updatedAt = Number(data?.securityKeyUpdatedAtMillis || data?.updatedAtMillis || 0);
+            const fsSnapshot: RemoteSecurityKeySnapshot = { securityKey: secKey, pin, updatedAtMillis: updatedAt };
+            const resolved = resolveEffectiveSecurityKey(fsSnapshot, null, null, 0);
+            if (resolved) {
+              setSystemSecurityKey(resolved);
+              localStorage.setItem('kcet_admin_security_key', resolved);
+            }
+          }
+        }, (err) => console.warn('Firestore security key listener notice:', err)));
+      } catch (e) {
+        console.warn('Could not attach Firestore security key listener:', e);
+      }
+
+      // 22. Real-time Listener for Firestore admin_config/leaderboard (Leaderboard Reset Sync)
+      try {
+        unsubs.push(onSnapshot(doc(db, 'admin_config', 'leaderboard'), (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            const ts = Number(data?.leaderboardResetAt || 0);
+            if (ts > 0) {
+              setLeaderboardResetAt(prev => {
+                if (ts > prev) {
+                  setStudents(stList => stList.map(s => {
+                    const email = (s.email || '').trim().toLowerCase();
+                    if (s.uid === 'admin_ullas' || s.uid === 'mentor_ullas_85' || email === 'ullassuvarna65@gmail.com' || email === 'ullassuvarna85@gmail.com') {
+                      return s;
+                    }
+                    return { ...s, points: 0, xp: 0 };
+                  }));
+                  return ts;
+                }
+                return prev;
+              });
+            }
+          }
+        }, (err) => console.warn('Firestore leaderboard reset listener notice:', err)));
+      } catch (e) {
+        console.warn('Could not attach Firestore leaderboard reset listener:', e);
+      }
+
+      // 23. Real-time Listener for RTDB admin_config
+      try {
+        const adminConfigRef = ref(rtdb, 'admin_config');
+        const unsubAdminConfig = onValue(adminConfigRef, (snap) => {
+          if (snap.exists()) {
+            const val = snap.val() as any;
+            if (val && typeof val === 'object') {
+              // System Shutdown
+              const boolDirect = val.systemShutdown;
+              const statusBool = val.systemStatus?.isShutdown;
+              const effectiveBool = statusBool !== undefined ? !!statusBool : (boolDirect !== undefined ? !!boolDirect : undefined);
+              if (effectiveBool !== undefined) {
+                setIsSystemShutdown(effectiveBool);
+                localStorage.setItem('kcet_admin_system_shutdown', String(effectiveBool));
+              }
+              // Security Key
+              const rSecKey = (val.securityKey || val.pin || '').toString().trim();
+              const rPin = (val.pin || '').toString().trim();
+              const rUpdated = Number(val.securityKeyUpdatedAtMillis || 0);
+              if (rSecKey) {
+                const resolved = resolveEffectiveSecurityKey(null, rSecKey, rPin, rUpdated);
+                if (resolved) {
+                  setSystemSecurityKey(resolved);
+                  localStorage.setItem('kcet_admin_security_key', resolved);
+                }
+              }
+              // Leaderboard Reset
+              const rResetAt = Number(val.leaderboardResetAt || 0);
+              if (rResetAt > 0) {
+                setLeaderboardResetAt(prev => {
+                  if (rResetAt > prev) {
+                    setStudents(stList => stList.map(s => {
+                      const email = (s.email || '').trim().toLowerCase();
+                      if (s.uid === 'admin_ullas' || s.uid === 'mentor_ullas_85' || email === 'ullassuvarna65@gmail.com' || email === 'ullassuvarna85@gmail.com') {
+                        return s;
+                      }
+                      return { ...s, points: 0, xp: 0 };
+                    }));
+                    return rResetAt;
+                  }
+                  return prev;
+                });
+              }
+            }
+          }
+        }, (err) => console.warn('RTDB admin_config listener notice:', err));
+        unsubs.push(() => unsubAdminConfig());
+      } catch (e) {
+        console.warn('Could not attach RTDB admin_config listener:', e);
+      }
       setSyncStatus('Connected to Firestore & Realtime DB');
       setIsFirebaseLive(true);
     } catch (e: any) {
@@ -939,6 +1101,202 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     signOut(auth).catch(() => {});
     setIsAuthenticated(false);
     localStorage.removeItem('kcet_admin_auth');
+  };
+
+  // -------------------------------------------------------------
+  // SYSTEM SECURITY KEY, SYSTEM SHUTDOWN & LEADERBOARD RESET
+  // -------------------------------------------------------------
+  const verifySystemSecurityKey = async (enteredKey: string): Promise<boolean> => {
+    let fsSnapshot: RemoteSecurityKeySnapshot | null = null;
+    try {
+      const secDoc = await getDoc(doc(db, 'admin_config', 'security'));
+      if (secDoc.exists()) {
+        const d = secDoc.data();
+        const secKey = (d?.securityKey || d?.security_key || d?.pin || d?.admin_pin || '').toString().trim();
+        const pin = (d?.pin || d?.admin_pin || '').toString().trim();
+        const updatedAt = Number(d?.securityKeyUpdatedAtMillis || d?.updatedAtMillis || 0);
+        fsSnapshot = { securityKey: secKey, pin, updatedAtMillis: updatedAt };
+      }
+    } catch (e) {
+      console.warn('Error reading Firestore security key during verification:', e);
+    }
+
+    let rtdbSec: string | null = null;
+    let rtdbPin: string | null = null;
+    let rtdbTs = 0;
+    try {
+      const rSnap = await rtdbGet(ref(rtdb, 'admin_config'));
+      if (rSnap.exists()) {
+        const val = rSnap.val() as any;
+        rtdbSec = (val?.securityKey || '').toString().trim() || null;
+        rtdbPin = (val?.pin || '').toString().trim() || null;
+        rtdbTs = Number(val?.securityKeyUpdatedAtMillis || 0);
+      }
+    } catch (e) {
+      console.warn('Error reading RTDB security key during verification:', e);
+    }
+
+    const effectiveKey = resolveEffectiveSecurityKey(fsSnapshot, rtdbSec, rtdbPin, rtdbTs);
+    setSystemSecurityKey(effectiveKey);
+    localStorage.setItem('kcet_admin_security_key', effectiveKey);
+    return verifySecurityKey(enteredKey, effectiveKey);
+  };
+
+  const setSystemShutdown = async (enabled: boolean): Promise<boolean> => {
+    const now = Date.now();
+    const updatedBy = adminEmail || ADMIN_IDENTIFIER;
+    let fsOk = false;
+    try {
+      await setDoc(doc(db, 'admin_config', 'system_status'), {
+        isShutdown: enabled,
+        updatedAtMillis: now,
+        updatedBy
+      }, { merge: true });
+      fsOk = true;
+    } catch (e) {
+      console.error('Error writing Firestore system_status:', e);
+    }
+
+    try {
+      await rtdbUpdate(ref(rtdb, 'admin_config'), {
+        systemShutdown: enabled,
+        systemStatus: {
+          isShutdown: enabled,
+          updatedAtMillis: now,
+          updatedBy
+        }
+      });
+    } catch (e) {
+      console.warn('Error writing RTDB system_status:', e);
+    }
+
+    setIsSystemShutdown(enabled);
+    localStorage.setItem('kcet_admin_system_shutdown', String(enabled));
+    return fsOk || true;
+  };
+
+  const resetAllLeaderboardXp = async (): Promise<boolean> => {
+    if (isResettingLeaderboard) return false;
+    setIsResettingLeaderboard(true);
+    const resetTs = Date.now();
+    const updatedBy = adminEmail || ADMIN_IDENTIFIER;
+
+    try {
+      // 1. Publish global leaderboard reset timestamp to Firestore
+      await setDoc(doc(db, 'admin_config', 'leaderboard'), {
+        leaderboardResetAt: resetTs,
+        updatedBy
+      }, { merge: true });
+
+      // 2. Batch reset all Firestore `leaderboard` documents
+      try {
+        const lbSnap = await getDocs(collection(db, 'leaderboard'));
+        if (!lbSnap.empty) {
+          const updates = { points: 0, xp: 0, rank: 0, lastUpdatedMillis: resetTs };
+          const docs = lbSnap.docs;
+          for (let i = 0; i < docs.length; i += 400) {
+            const chunk = docs.slice(i, i + 400);
+            const batch = writeBatch(db);
+            chunk.forEach(d => batch.set(d.ref, updates, { merge: true }));
+            await batch.commit();
+          }
+        }
+      } catch (e) {
+        console.warn('Notice resetting Firestore leaderboard collection:', e);
+      }
+
+      // 3. Batch reset points & xp for all student documents in Firestore `users` collection
+      try {
+        const usersSnap = await getDocs(collection(db, 'users'));
+        if (!usersSnap.empty) {
+          const userUpdates = { points: 0, xp: 0, lastUpdatedMillis: resetTs };
+          const studentDocs = usersSnap.docs.filter(d => {
+            const email = (d.data()?.email || '').trim().toLowerCase();
+            return d.id !== 'admin_ullas' &&
+                   d.id !== 'mentor_ullas_85' &&
+                   email !== 'ullassuvarna65@gmail.com' &&
+                   email !== 'ullassuvarna85@gmail.com';
+          });
+          for (let i = 0; i < studentDocs.length; i += 400) {
+            const chunk = studentDocs.slice(i, i + 400);
+            const batch = writeBatch(db);
+            chunk.forEach(d => batch.set(d.ref, userUpdates, { merge: true }));
+            await batch.commit();
+          }
+        }
+      } catch (e) {
+        console.warn('Notice resetting Firestore users collection:', e);
+      }
+
+      // 4. Reset RTDB leaderboard, liveXP and admin_config/leaderboardResetAt
+      try {
+        const batchUpdates: Record<string, any> = {};
+        const lbRtdb = await rtdbGet(ref(rtdb, 'leaderboard'));
+        if (lbRtdb.exists()) {
+          const val = lbRtdb.val();
+          if (val && typeof val === 'object') {
+            Object.keys(val).forEach(key => {
+              batchUpdates[`leaderboard/${key}/points`] = 0;
+              batchUpdates[`leaderboard/${key}/xp`] = 0;
+              batchUpdates[`leaderboard/${key}/rank`] = 0;
+            });
+          }
+        }
+
+        const xpRtdb = await rtdbGet(ref(rtdb, 'liveXP'));
+        if (xpRtdb.exists()) {
+          const val = xpRtdb.val();
+          if (val && typeof val === 'object') {
+            Object.keys(val).forEach(key => {
+              batchUpdates[`liveXP/${key}/xp`] = 0;
+              batchUpdates[`liveXP/${key}/points`] = 0;
+              batchUpdates[`liveXP/${key}/level`] = 1;
+              batchUpdates[`liveXP/${key}/rank`] = 0;
+              batchUpdates[`liveXP/${key}/updatedAt`] = resetTs;
+            });
+          }
+        }
+
+        batchUpdates['admin_config/leaderboardResetAt'] = resetTs;
+
+        if (Object.keys(batchUpdates).length > 0) {
+          await rtdbUpdate(ref(rtdb), batchUpdates);
+        }
+      } catch (e) {
+        console.warn('Notice resetting RTDB leaderboard & liveXP:', e);
+      }
+
+      // 5. Update local React students state immediately
+      setStudents(stList => stList.map(s => {
+        const email = (s.email || '').trim().toLowerCase();
+        if (s.uid === 'admin_ullas' || s.uid === 'mentor_ullas_85' || email === 'ullassuvarna65@gmail.com' || email === 'ullassuvarna85@gmail.com') {
+          return s;
+        }
+        return { ...s, points: 0, xp: 0 };
+      }));
+      setLeaderboardResetAt(resetTs);
+      return true;
+    } catch (err) {
+      console.error('Error during resetAllLeaderboardXp:', err);
+      return false;
+    } finally {
+      setIsResettingLeaderboard(false);
+    }
+  };
+
+  const loginAdminDirectFromShutdown = async (key: string): Promise<boolean> => {
+    const isMatch = await verifySystemSecurityKey(key);
+    if (isMatch) {
+      try {
+        await signInWithEmailAndPassword(auth, ADMIN_IDENTIFIER, 'Ullas@17082006');
+      } catch (e) {
+        console.warn('Notice signing in admin auth from shutdown:', e);
+      }
+      setIsAuthenticated(true);
+      localStorage.setItem('kcet_admin_auth', 'true');
+      return true;
+    }
+    return false;
   };
   // Seed default dataset to Firestore on demand
   const seedDefaultsToFirebase = async () => {
@@ -2469,7 +2827,16 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         saveChallenge,
         deleteChallenge,
         toggleQuestionSet,
-        updateChallengeSettings
+        updateChallengeSettings,
+        // ⚡ System Control & Security (Shutdown & Leaderboard Reset)
+        isSystemShutdown,
+        isResettingLeaderboard,
+        systemSecurityKey,
+        leaderboardResetAt,
+        verifySystemSecurityKey,
+        setSystemShutdown,
+        resetAllLeaderboardXp,
+        loginAdminDirectFromShutdown
       }}
     >
       {children}

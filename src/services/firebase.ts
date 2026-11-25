@@ -3,6 +3,7 @@ import {
   getFirestore, 
   collection, 
   doc, 
+  getDoc,
   getDocs, 
   setDoc, 
   updateDoc, 
@@ -27,6 +28,7 @@ import {
   ref, 
   set as rtdbSet, 
   get as rtdbGet, 
+  update as rtdbUpdate,
   onValue, 
   Database 
 } from 'firebase/database';
@@ -67,6 +69,7 @@ export const ADMIN_IDENTIFIER = 'ullassuvarna65@gmail.com';
 export {
   collection,
   doc,
+  getDoc,
   getDocs,
   setDoc,
   updateDoc,
@@ -81,6 +84,7 @@ export {
   ref,
   rtdbSet,
   rtdbGet,
+  rtdbUpdate,
   onValue
 };
 export type { FirebaseUser };

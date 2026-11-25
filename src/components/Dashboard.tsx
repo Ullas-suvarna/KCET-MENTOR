@@ -32,12 +32,15 @@ import { EmailDeliveryTab } from './modules/EmailDeliveryTab';
 import { AdminEmailNotificationsTab } from './modules/AdminEmailNotificationsTab';
 
 import { StudentBranchExplorer } from './student/StudentBranchExplorer';
-
+import { SystemControlStrip } from './common/SystemControlStrip';
+import { SystemShutdownScreen } from './common/SystemShutdownScreen';
+import { useAdminData } from '../context/AdminDataContext';
 import { BroadcastNotifModal } from './modals/BroadcastNotifModal';
 
 
 
 export const Dashboard: React.FC = () => {
+  const { isSystemShutdown } = useAdminData();
 
   // Sync tab with URL search params (e.g. ?tab=questions)
 
@@ -110,48 +113,36 @@ export const Dashboard: React.FC = () => {
 
 
       {/* 12-Module Scrollable Tab Bar + Student View */}
-
       <TabBar activeTab={activeTab} onSelectTab={handleSelectTab} />
 
-
+      {/* ⚡ System Control Strip (Leaderboard Reset & System Shutdown Toggle) */}
+      <SystemControlStrip />
 
       {/* Main Content Area */}
-
       <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-4 lg:px-6 py-3 transition-all">
-
         {activeTab === 'questions' && <QuestionsTab />}
-
         {activeTab === 'test-series' && <TestSeriesTab />}
-
         {activeTab === 'mentors' && <MentorsTab />}
-
         {activeTab === 'resources' && <ResourcesTab />}
-
         {activeTab === 'dates' && <ImportantDatesTab />}
-
         {activeTab === 'rank-marks' && <RankVsMarksTab />}
-
         {activeTab === 'announcements' && <AnnouncementsTab />}
-
         {activeTab === 'students' && <StudentsTab />}
-
         {activeTab === 'helplines' && <HelplinesTab />}
-
         {activeTab === 'receipts' && <ReceiptsTab />}
-
         {activeTab === 'colleges' && <CollegesTab />}
-
         {activeTab === 'branches' && <BranchExplorerTab />}
         {activeTab === 'challenges' && <ChallengesTab />}
         {activeTab === 'email-delivery' && <EmailDeliveryTab />}
         {activeTab === 'admin-email-notifications' && <AdminEmailNotificationsTab />}
 
         {activeTab === 'student-view' && (
-
-          <StudentBranchExplorer onBackToAdmin={() => handleSelectTab('colleges')} />
-
+          isSystemShutdown ? (
+            <SystemShutdownScreen onBackToAdmin={() => handleSelectTab('colleges')} />
+          ) : (
+            <StudentBranchExplorer onBackToAdmin={() => handleSelectTab('colleges')} />
+          )
         )}
-
       </main>
 
 

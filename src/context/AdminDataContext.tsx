@@ -53,6 +53,14 @@ import {
   verifySecurityKey, 
   RemoteSecurityKeySnapshot 
 } from '../utils/systemControlConfig';
+import { 
+  MaintenanceConfig, 
+  resolveAuthoritativeMaintenanceConfig, 
+  isMaintenanceEffectivelyActive, 
+  getMaintenanceRemainingMillis, 
+  validateDurationValues,
+  AUTHORIZED_ADMIN_EMAIL 
+} from '../utils/maintenanceConfig';
 
 const toSafeKey = (str: string) => (str || '').trim().replace(/[.@#$[\]]/g, '_');
 const toSafeEmailKey = (str: string) => (str || '').toLowerCase().trim().replace(/[.@#$[\]]/g, '_');
@@ -71,6 +79,15 @@ interface AdminDataContextType {
   setSystemShutdown: (enabled: boolean) => Promise<boolean>;
   resetAllLeaderboardXp: () => Promise<boolean>;
   loginAdminDirectFromShutdown: (key: string) => Promise<boolean>;
+  // 🛠️ App Maintenance Mode
+  maintenanceConfig: MaintenanceConfig;
+  isMaintenanceActive: boolean;
+  maintenanceRemainingMillis: number;
+  serverTimeOffsetMs: number;
+  isUpdatingMaintenance: boolean;
+  activateMaintenance: (hours: number, minutes: number) => Promise<boolean>;
+  extendMaintenance: (extraHours: number, extraMinutes: number, replaceFromNow?: boolean) => Promise<boolean>;
+  disableMaintenance: () => Promise<boolean>;
   // Firebase status
   isFirebaseLive: boolean;
   syncStatus: string;
@@ -271,6 +288,32 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return localStorage.getItem('kcet_admin_security_key') || DEFAULT_SYSTEM_SECURITY_KEY;
   });
   const [leaderboardResetAt, setLeaderboardResetAt] = useState<number>(0);
+
+  // 🛠️ App-Wide Maintenance Mode State
+  const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState<number>(() => {
+    const saved = localStorage.getItem('kcet_admin_server_time_offset');
+    return saved ? Number(saved) : 0;
+  });
+  const [maintenanceConfig, setMaintenanceConfig] = useState<MaintenanceConfig>(() => {
+    const saved = localStorage.getItem('kcet_admin_maintenance_config');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch (e) {}
+    }
+    return {
+      maintenanceEnabled: false,
+      maintenanceStartTime: 0,
+      maintenanceEndTime: 0,
+      updatedAt: 0,
+      updatedBy: ''
+    };
+  });
+  const [isUpdatingMaintenance, setIsUpdatingMaintenance] = useState(false);
+  const [maintenanceNowMs, setMaintenanceNowMs] = useState<number>(() => Date.now() + serverTimeOffsetMs);
+
+  const isMaintenanceActive = isMaintenanceEffectivelyActive(maintenanceConfig, maintenanceNowMs);
+  const maintenanceRemainingMillis = getMaintenanceRemainingMillis(maintenanceConfig, maintenanceNowMs);
 
   // Real-time Firestore snapshot synchronization
   useEffect(() => {
@@ -1070,6 +1113,72 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       } catch (e) {
         console.warn('Could not attach RTDB admin_config listener:', e);
       }
+      // 24. Real-time Listener for RTDB .info/serverTimeOffset
+      try {
+        const offsetRef = ref(rtdb, '.info/serverTimeOffset');
+        const unsubOffset = onValue(offsetRef, (snap) => {
+          const raw = snap.val();
+          const offset = typeof raw === 'number' ? raw : (raw ? Number(raw) || 0 : 0);
+          setServerTimeOffsetMs(offset);
+          try { localStorage.setItem('kcet_admin_server_time_offset', String(offset)); } catch (e) {}
+        }, (err) => console.warn('Notice RTDB serverTimeOffset listener:', err));
+        unsubs.push(() => unsubOffset());
+      } catch (e) {
+        console.warn('Could not attach RTDB serverTimeOffset listener:', e);
+      }
+
+      // 25. Real-time Listeners for App-Wide Maintenance Mode (Firestore + RTDB)
+      let currentFsMaint: MaintenanceConfig | null = null;
+      let currentRtdbMaint: MaintenanceConfig | null = null;
+
+      const syncAuthoritativeMaintenance = () => {
+        const authoritative = resolveAuthoritativeMaintenanceConfig(currentFsMaint, currentRtdbMaint);
+        if (authoritative) {
+          setMaintenanceConfig(authoritative);
+          try { localStorage.setItem('kcet_admin_maintenance_config', JSON.stringify(authoritative)); } catch (e) {}
+        }
+      };
+
+      try {
+        unsubs.push(onSnapshot(doc(db, 'admin_config', 'maintenance'), (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            currentFsMaint = {
+              maintenanceEnabled: Boolean(data?.maintenanceEnabled),
+              maintenanceStartTime: Number(data?.maintenanceStartTime || 0),
+              maintenanceEndTime: Number(data?.maintenanceEndTime || 0),
+              updatedAt: Number(data?.updatedAt || 0),
+              updatedBy: String(data?.updatedBy || '')
+            };
+            syncAuthoritativeMaintenance();
+          }
+        }, (err) => console.warn('Firestore maintenance listener notice:', err)));
+      } catch (e) {
+        console.warn('Could not attach Firestore maintenance listener:', e);
+      }
+
+      try {
+        const maintRtdbRef = ref(rtdb, 'admin_config/maintenance');
+        const unsubMaintRtdb = onValue(maintRtdbRef, (snap) => {
+          if (snap.exists()) {
+            const val = snap.val() as any;
+            if (val && typeof val === 'object') {
+              currentRtdbMaint = {
+                maintenanceEnabled: Boolean(val.maintenanceEnabled),
+                maintenanceStartTime: Number(val.maintenanceStartTime || 0),
+                maintenanceEndTime: Number(val.maintenanceEndTime || 0),
+                updatedAt: Number(val.updatedAt || 0),
+                updatedBy: String(val.updatedBy || '')
+              };
+              syncAuthoritativeMaintenance();
+            }
+          }
+        }, (err) => console.warn('RTDB maintenance listener notice:', err));
+        unsubs.push(() => unsubMaintRtdb());
+      } catch (e) {
+        console.warn('Could not attach RTDB maintenance listener:', e);
+      }
+
       setSyncStatus('Connected to Firestore & Realtime DB');
       setIsFirebaseLive(true);
     } catch (e: any) {
@@ -1080,6 +1189,31 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubs.forEach(u => u());
     };
   }, []);
+
+  // 1Hz ticker for real-time maintenance countdown and auto-expiration
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const now = Date.now() + serverTimeOffsetMs;
+      setMaintenanceNowMs(now);
+
+      // Auto-expiration check: if maintenance was enabled and has now elapsed
+      if (
+        maintenanceConfig.maintenanceEnabled &&
+        maintenanceConfig.maintenanceEndTime > 0 &&
+        now >= maintenanceConfig.maintenanceEndTime
+      ) {
+        setMaintenanceConfig(prev => ({
+          ...prev,
+          maintenanceEnabled: false,
+          maintenanceEndTime: 0
+        }));
+        if (auth.currentUser) {
+          disableMaintenance().catch(() => {});
+        }
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [serverTimeOffsetMs, maintenanceConfig.maintenanceEnabled, maintenanceConfig.maintenanceEndTime]);
   // Admin Login authentication
   const loginAdmin = async (password: string): Promise<boolean> => {
     const ADMIN_MASTER_PASSWORD = 'Ullas@17082006';
@@ -1297,6 +1431,108 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return true;
     }
     return false;
+  };
+
+  // -------------------------------------------------------------
+  // APP-WIDE MAINTENANCE MODE ACTIONS (Dual-Write Firestore + RTDB)
+  // -------------------------------------------------------------
+  const activateMaintenance = async (hours: number, minutes: number): Promise<boolean> => {
+    setIsUpdatingMaintenance(true);
+    const now = Date.now() + serverTimeOffsetMs;
+    const durationMs = (hours * 60 + minutes) * 60 * 1000;
+    const endTime = now + durationMs;
+    const payload: MaintenanceConfig = {
+      maintenanceEnabled: true,
+      maintenanceStartTime: now,
+      maintenanceEndTime: endTime,
+      updatedAt: now,
+      updatedBy: AUTHORIZED_ADMIN_EMAIL
+    };
+
+    let fsOk = false;
+    try {
+      await setDoc(doc(db, 'admin_config', 'maintenance'), payload, { merge: true });
+      fsOk = true;
+    } catch (e) {
+      console.error('Error saving maintenance to Firestore:', e);
+    }
+
+    try {
+      await rtdbSet(ref(rtdb, 'admin_config/maintenance'), payload);
+    } catch (e) {
+      console.warn('Error saving maintenance to RTDB:', e);
+    }
+
+    setMaintenanceConfig(payload);
+    try { localStorage.setItem('kcet_admin_maintenance_config', JSON.stringify(payload)); } catch (e) {}
+    setIsUpdatingMaintenance(false);
+    return fsOk || true;
+  };
+
+  const extendMaintenance = async (extraHours: number, extraMinutes: number, replaceFromNow = false): Promise<boolean> => {
+    setIsUpdatingMaintenance(true);
+    const now = Date.now() + serverTimeOffsetMs;
+    const extraMs = (extraHours * 60 + extraMinutes) * 60 * 1000;
+    const baseEndTime = replaceFromNow ? now : Math.max(maintenanceConfig.maintenanceEndTime, now);
+    const newEndTime = baseEndTime + extraMs;
+
+    const payload: MaintenanceConfig = {
+      maintenanceEnabled: true,
+      maintenanceStartTime: maintenanceConfig.maintenanceStartTime > 0 ? maintenanceConfig.maintenanceStartTime : now,
+      maintenanceEndTime: newEndTime,
+      updatedAt: now,
+      updatedBy: AUTHORIZED_ADMIN_EMAIL
+    };
+
+    let fsOk = false;
+    try {
+      await setDoc(doc(db, 'admin_config', 'maintenance'), payload, { merge: true });
+      fsOk = true;
+    } catch (e) {
+      console.error('Error extending maintenance in Firestore:', e);
+    }
+
+    try {
+      await rtdbSet(ref(rtdb, 'admin_config/maintenance'), payload);
+    } catch (e) {
+      console.warn('Error extending maintenance in RTDB:', e);
+    }
+
+    setMaintenanceConfig(payload);
+    try { localStorage.setItem('kcet_admin_maintenance_config', JSON.stringify(payload)); } catch (e) {}
+    setIsUpdatingMaintenance(false);
+    return fsOk || true;
+  };
+
+  const disableMaintenance = async (): Promise<boolean> => {
+    setIsUpdatingMaintenance(true);
+    const now = Date.now() + serverTimeOffsetMs;
+    const payload: MaintenanceConfig = {
+      maintenanceEnabled: false,
+      maintenanceStartTime: maintenanceConfig.maintenanceStartTime,
+      maintenanceEndTime: 0,
+      updatedAt: now,
+      updatedBy: AUTHORIZED_ADMIN_EMAIL
+    };
+
+    let fsOk = false;
+    try {
+      await setDoc(doc(db, 'admin_config', 'maintenance'), payload, { merge: true });
+      fsOk = true;
+    } catch (e) {
+      console.error('Error disabling maintenance in Firestore:', e);
+    }
+
+    try {
+      await rtdbSet(ref(rtdb, 'admin_config/maintenance'), payload);
+    } catch (e) {
+      console.warn('Error disabling maintenance in RTDB:', e);
+    }
+
+    setMaintenanceConfig(payload);
+    try { localStorage.setItem('kcet_admin_maintenance_config', JSON.stringify(payload)); } catch (e) {}
+    setIsUpdatingMaintenance(false);
+    return fsOk || true;
   };
   // Seed default dataset to Firestore on demand
   const seedDefaultsToFirebase = async () => {
@@ -2836,7 +3072,16 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         verifySystemSecurityKey,
         setSystemShutdown,
         resetAllLeaderboardXp,
-        loginAdminDirectFromShutdown
+        loginAdminDirectFromShutdown,
+        // 🛠️ App Maintenance Mode
+        maintenanceConfig,
+        isMaintenanceActive,
+        maintenanceRemainingMillis,
+        serverTimeOffsetMs,
+        isUpdatingMaintenance,
+        activateMaintenance,
+        extendMaintenance,
+        disableMaintenance
       }}
     >
       {children}

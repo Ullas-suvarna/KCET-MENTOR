@@ -30,17 +30,19 @@ import { BranchExplorerTab } from './modules/BranchExplorerTab';
 import { ChallengesTab } from './modules/ChallengesTab';
 import { EmailDeliveryTab } from './modules/EmailDeliveryTab';
 import { AdminEmailNotificationsTab } from './modules/AdminEmailNotificationsTab';
+import { MaintenanceTab } from './modules/MaintenanceTab';
 
 import { StudentBranchExplorer } from './student/StudentBranchExplorer';
 import { SystemControlStrip } from './common/SystemControlStrip';
 import { SystemShutdownScreen } from './common/SystemShutdownScreen';
+import { MaintenanceScreen } from './common/MaintenanceScreen';
 import { useAdminData } from '../context/AdminDataContext';
 import { BroadcastNotifModal } from './modals/BroadcastNotifModal';
 
 
 
 export const Dashboard: React.FC = () => {
-  const { isSystemShutdown } = useAdminData();
+  const { isSystemShutdown, isMaintenanceActive } = useAdminData();
 
   // Sync tab with URL search params (e.g. ?tab=questions)
 
@@ -135,9 +137,12 @@ export const Dashboard: React.FC = () => {
         {activeTab === 'challenges' && <ChallengesTab />}
         {activeTab === 'email-delivery' && <EmailDeliveryTab />}
         {activeTab === 'admin-email-notifications' && <AdminEmailNotificationsTab />}
+        {activeTab === 'maintenance' && <MaintenanceTab />}
 
         {activeTab === 'student-view' && (
-          isSystemShutdown ? (
+          isMaintenanceActive ? (
+            <MaintenanceScreen onBackToAdmin={() => handleSelectTab('colleges')} />
+          ) : isSystemShutdown ? (
             <SystemShutdownScreen onBackToAdmin={() => handleSelectTab('colleges')} />
           ) : (
             <StudentBranchExplorer onBackToAdmin={() => handleSelectTab('colleges')} />

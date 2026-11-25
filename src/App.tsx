@@ -3,11 +3,15 @@ import { AdminDataProvider, useAdminData } from './context/AdminDataContext';
 import { AdminLogin } from './components/auth/AdminLogin';
 import { Dashboard } from './components/Dashboard';
 import { SystemShutdownScreen } from './components/common/SystemShutdownScreen';
+import { MaintenanceScreen } from './components/common/MaintenanceScreen';
 
 const AppContent: React.FC = () => {
-  const { isAuthenticated, isSystemShutdown } = useAdminData();
+  const { isAuthenticated, isMaintenanceActive, isSystemShutdown } = useAdminData();
 
   if (!isAuthenticated) {
+    if (isMaintenanceActive) {
+      return <MaintenanceScreen />;
+    }
     if (isSystemShutdown) {
       return <SystemShutdownScreen />;
     }

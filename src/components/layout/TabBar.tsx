@@ -31,7 +31,8 @@ export const TabBar: React.FC<TabBarProps> = ({ activeTab, onSelectTab }) => {
     receipts,
     colleges,
     branches,
-    challenges
+    challenges,
+    isMaintenanceActive
   } = useAdminData();
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -120,6 +121,12 @@ export const TabBar: React.FC<TabBarProps> = ({ activeTab, onSelectTab }) => {
       id: 'email-delivery',
       name: '✉️ Email Delivery',
       badge: 'SETTINGS'
+    },
+    {
+      id: 'maintenance',
+      name: '🛠️ Maintenance',
+      badge: isMaintenanceActive ? 'ACTIVE' : 'CONFIG',
+      isPendingYellow: isMaintenanceActive
     },
     {
       id: 'student-view',

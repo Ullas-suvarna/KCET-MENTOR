@@ -266,10 +266,10 @@ export const SystemControlStrip: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-bold text-white">
-                  {pendingTargetState ? 'Action Restricted: Owner Approval Required' : 'Restore System Portals?'}
+                  {pendingTargetState ? 'Action Restricted: Owner Approval Required' : 'Action Restricted: Owner Authorization Required'}
                 </h3>
                 <p className="text-xs text-slate-400">
-                  {pendingTargetState ? 'Administrators cannot activate shutdown directly' : 'Security Authorization Required'}
+                  {pendingTargetState ? 'Administrators cannot activate shutdown directly' : 'Administrators cannot restore portals directly'}
                 </p>
               </div>
             </div>
@@ -341,9 +341,41 @@ export const SystemControlStrip: React.FC = () => {
                 </div>
               </>
             ) : (
-              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                Are you sure you want to restore student and mentor portals online?
-              </p>
+              <div className="space-y-3">
+                <div className="p-3.5 bg-amber-950/40 border border-amber-500/40 rounded-xl text-xs text-amber-200 leading-relaxed space-y-2">
+                  <div className="font-bold flex items-center gap-1.5 text-amber-300 text-sm">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
+                    <span>Administrators Cannot Restore System Portals</span>
+                  </div>
+                  <p>
+                    Even if the security key is known, administrators are <strong>not permitted</strong> to reactivate system portals directly.
+                  </p>
+                  <p className="text-slate-300">
+                    System restoration must be performed by the application owner (<strong className="text-white">ullassuvarna67@gmail.com</strong>) via the secure Owner Recovery Portal.
+                  </p>
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <a
+                    href="mailto:ullassuvarna67@gmail.com?subject=KCET%20GenZ%20Portal%20Restoration%20Request&body=Hello%20Owner,%0A%0AAn%20administrator%20requests%20that%20you%20restore%20and%20reactivate%20the%20KCET%20GenZ%20Student%20and%20Mentor%20portals%20via%20the%20Owner%20Recovery%20Portal:%0Ahttps://kcet-password-reset.vercel.app/owner/shutdown-recovery"
+                    className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+                  >
+                    <Mail className="w-4 h-4 text-sky-400" />
+                    <span>Contact Owner to Restore Portals</span>
+                    <ExternalLink className="w-3 h-3 text-slate-400" />
+                  </a>
+
+                  <a
+                    href="https://kcet-password-reset.vercel.app/owner/shutdown-recovery"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold bg-indigo-600/30 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40 transition cursor-pointer"
+                  >
+                    <span>Open Owner Recovery Portal</span>
+                    <ExternalLink className="w-3.5 h-3.5 text-indigo-400" />
+                  </a>
+                </div>
+              </div>
             )}
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
@@ -353,23 +385,21 @@ export const SystemControlStrip: React.FC = () => {
                 disabled={isRequestingShutdown}
                 className="px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
               >
-                Cancel
+                {pendingTargetState ? 'Cancel' : 'Close'}
               </button>
-              <button
-                type="button"
-                onClick={handleConfirmShutdownPrompt}
-                disabled={isRequestingShutdown}
-                className={`px-4 py-2 rounded-xl text-xs font-extrabold text-white shadow transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-60 ${
-                  pendingTargetState ? 'bg-red-600 hover:bg-red-500' : 'bg-emerald-600 hover:bg-emerald-500'
-                }`}
-              >
-                {isRequestingShutdown && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>
-                  {pendingTargetState 
-                    ? (latestShutdownRequest?.status === 'pending' ? 'Re-send Shutdown Request' : 'Request Owner Approval') 
-                    : 'Yes, Proceed'}
-                </span>
-              </button>
+              {pendingTargetState && (
+                <button
+                  type="button"
+                  onClick={handleConfirmShutdownPrompt}
+                  disabled={isRequestingShutdown}
+                  className="px-4 py-2 rounded-xl text-xs font-extrabold text-white shadow transition-all cursor-pointer flex items-center gap-1.5 bg-red-600 hover:bg-red-500 disabled:opacity-60"
+                >
+                  {isRequestingShutdown && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>
+                    {latestShutdownRequest?.status === 'pending' ? 'Re-send Shutdown Request' : 'Request Owner Approval'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         </div>

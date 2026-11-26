@@ -355,7 +355,7 @@ export const SystemControlStrip: React.FC = () => {
                   </p>
                 </div>
 
-                <div className="space-y-2 pt-1">
+                <div className="pt-1">
                   <a
                     href="mailto:ullassuvarna67@gmail.com?subject=KCET%20GenZ%20Portal%20Restoration%20Request&body=Hello%20Owner,%0A%0AAn%20administrator%20requests%20that%20you%20restore%20and%20reactivate%20the%20KCET%20GenZ%20Student%20and%20Mentor%20portals%20via%20the%20Owner%20Recovery%20Portal:%0Ahttps://kcet-password-reset.vercel.app/owner/shutdown-recovery"
                     className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
@@ -363,16 +363,6 @@ export const SystemControlStrip: React.FC = () => {
                     <Mail className="w-4 h-4 text-sky-400" />
                     <span>Contact Owner to Restore Portals</span>
                     <ExternalLink className="w-3 h-3 text-slate-400" />
-                  </a>
-
-                  <a
-                    href="https://kcet-password-reset.vercel.app/owner/shutdown-recovery"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold bg-indigo-600/30 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40 transition cursor-pointer"
-                  >
-                    <span>Open Owner Recovery Portal</span>
-                    <ExternalLink className="w-3.5 h-3.5 text-indigo-400" />
                   </a>
                 </div>
               </div>

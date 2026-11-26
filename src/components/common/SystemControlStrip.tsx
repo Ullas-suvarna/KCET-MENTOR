@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { RotateCcw, Power, Lock, Eye, EyeOff, Loader2, AlertTriangle, ShieldAlert } from 'lucide-react';
+import { RotateCcw, Power, Lock, Eye, EyeOff, Loader2, AlertTriangle, ShieldAlert, Mail, ExternalLink, CheckCircle2, Clock } from 'lucide-react';
 import { useAdminData } from '../../context/AdminDataContext';
 
 export const SystemControlStrip: React.FC = () => {
@@ -10,6 +10,8 @@ export const SystemControlStrip: React.FC = () => {
     verifySystemSecurityKey, 
     setSystemShutdown,
     requestSystemShutdown,
+    latestShutdownRequest,
+    refreshShutdownStatus,
     notifySuccess,
     notifyError
   } = useAdminData();
@@ -144,6 +146,17 @@ export const SystemControlStrip: React.FC = () => {
                 <span>Portals Offline (Maintenance)</span>
               </span>
             )}
+
+            {!isSystemShutdown && latestShutdownRequest && latestShutdownRequest.status === 'pending' && (
+              <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-950/80 border border-amber-500/40 text-[11px] font-bold text-amber-300">
+                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                <span>
+                  {latestShutdownRequest.isSeen
+                    ? 'Owner Seen 👁️'
+                    : 'Owner Request Sent ✉️'}
+                </span>
+              </span>
+            )}
           </div>
 
           {/* Right: System Shutdown Toggle */}
@@ -241,30 +254,96 @@ export const SystemControlStrip: React.FC = () => {
           data-testid="admin_shutdown_confirm_dialog"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fadeIn"
         >
-          <div className="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-2xl p-6 shadow-2xl text-left space-y-4">
+          <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-6 shadow-2xl text-left space-y-4">
             <div className="flex items-center gap-3">
               <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                pendingTargetState ? 'bg-red-500/20 text-red-400' : 'bg-emerald-500/20 text-emerald-400'
+                pendingTargetState ? 'bg-amber-500/20 text-amber-400' : 'bg-emerald-500/20 text-emerald-400'
               }`}>
-                <Power className="w-5 h-5" />
+                {pendingTargetState ? <ShieldAlert className="w-5 h-5" /> : <Power className="w-5 h-5" />}
               </div>
               <div>
                 <h3 className="text-base font-bold text-white">
-                  {pendingTargetState ? 'Request Application Shutdown' : 'Restore System Portals?'}
+                  {pendingTargetState ? 'Action Restricted: Owner Approval Required' : 'Restore System Portals?'}
                 </h3>
                 <p className="text-xs text-slate-400">
-                  {pendingTargetState ? 'Owner Approval Required' : 'Security Authorization Required'}
+                  {pendingTargetState ? 'Administrators cannot activate shutdown directly' : 'Security Authorization Required'}
                 </p>
               </div>
             </div>
 
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              {pendingTargetState 
-                ? 'Are you sure you want to request shutdown of the KCET GenZ Student and Mentor Portals? This request requires approval from the application owner.' 
-                : 'Are you sure you want to restore student and mentor portals online?'}
-            </p>
+            {pendingTargetState ? (
+              <>
+                <div className="p-3 bg-red-950/40 border border-red-500/40 rounded-xl text-xs text-red-200 leading-relaxed space-y-1.5">
+                  <div className="font-bold flex items-center gap-1.5 text-red-300">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
+                    <span>Admin Restriction Policy</span>
+                  </div>
+                  <p>
+                    Administrators cannot directly turn ON or activate system shutdown. Portal shutdown can ONLY be approved and activated by the application owner (<span className="font-mono text-slate-200">ullassuvarna67@gmail.com</span>).
+                  </p>
+                </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+                {/* Real-time Request Lifecycle Status Box */}
+                <div className="p-3 bg-slate-800/80 border border-slate-700 rounded-xl text-xs space-y-1.5">
+                  <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">
+                    Live Request Tracker
+                  </span>
+                  {latestShutdownRequest && latestShutdownRequest.status === 'pending' ? (
+                    <div className="flex items-start gap-2 text-slate-200">
+                      {latestShutdownRequest.isSeen ? (
+                        <>
+                          <Eye className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                          <div>
+                            <span className="font-bold text-sky-300">SEEN BY OWNER: </span>
+                            <span>The owner opened the approval link in their email. Waiting for security key verification.</span>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                          <div>
+                            <span className="font-bold text-amber-300">SENT TO OWNER: </span>
+                            <span>Approval request sent to <span className="font-mono text-slate-300">ullassuvarna67@gmail.com</span>. Awaiting owner review.</span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ) : latestShutdownRequest?.status === 'approved' ? (
+                    <div className="flex items-center gap-2 text-emerald-300">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>Approved by owner — Shutdown is active.</span>
+                    </div>
+                  ) : latestShutdownRequest?.status === 'rejected' ? (
+                    <div className="flex items-center gap-2 text-rose-300">
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>Rejected by owner — Portals remain active.</span>
+                    </div>
+                  ) : (
+                    <div className="text-slate-400 text-[11px]">
+                      No active pending request. You can submit an approval request below.
+                    </div>
+                  )}
+                </div>
+
+                {/* Direct Contact Owner Option */}
+                <div className="pt-1">
+                  <a
+                    href="mailto:ullassuvarna67@gmail.com?subject=KCET%20GenZ%20Application%20Shutdown%20Request&body=Hello%20Owner,%0A%0AAn%20administrator%20has%20requested%20shutdown%20for%20KCET%20GenZ%20Student%20and%20Mentor%20portals.%20Please%20review%20and%20approve%20the%20pending%20request%20via%20your%20approval%20email."
+                    className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+                  >
+                    <Mail className="w-4 h-4 text-sky-400" />
+                    <span>Contact Application Owner Directly via Email</span>
+                    <ExternalLink className="w-3 h-3 text-slate-400" />
+                  </a>
+                </div>
+              </>
+            ) : (
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                Are you sure you want to restore student and mentor portals online?
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
               <button
                 type="button"
                 onClick={() => setShowShutdownConfirmDialog(false)}
@@ -282,7 +361,11 @@ export const SystemControlStrip: React.FC = () => {
                 }`}
               >
                 {isRequestingShutdown && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{pendingTargetState ? 'Request Shutdown' : 'Yes, Proceed'}</span>
+                <span>
+                  {pendingTargetState 
+                    ? (latestShutdownRequest?.status === 'pending' ? 'Re-send Shutdown Request' : 'Request Owner Approval') 
+                    : 'Yes, Proceed'}
+                </span>
               </button>
             </div>
           </div>

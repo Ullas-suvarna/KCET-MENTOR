@@ -64,6 +64,18 @@ import {
 
 const toSafeKey = (str: string) => (str || '').trim().replace(/[.@#$[\]]/g, '_');
 const toSafeEmailKey = (str: string) => (str || '').toLowerCase().trim().replace(/[.@#$[\]]/g, '_');
+export interface ShutdownRequestLifecycle {
+  requestId: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  displayLifecycle: 'sent' | 'seen' | 'approved' | 'rejected' | 'expired';
+  isSeen: boolean;
+  seenAt: number | null;
+  createdAt: number;
+  adminName?: string;
+  adminEmail?: string;
+  shutdownMode?: string;
+}
+
 interface AdminDataContextType {
   // Auth
   isAuthenticated: boolean;
@@ -78,6 +90,8 @@ interface AdminDataContextType {
   verifySystemSecurityKey: (enteredKey: string) => Promise<boolean>;
   setSystemShutdown: (enabled: boolean) => Promise<boolean>;
   requestSystemShutdown: (reason?: string) => Promise<{ success: boolean; message: string }>;
+  latestShutdownRequest: ShutdownRequestLifecycle | null;
+  refreshShutdownStatus: () => Promise<void>;
   resetAllLeaderboardXp: () => Promise<boolean>;
   loginAdminDirectFromShutdown: (key: string) => Promise<boolean>;
   // 🛠️ App Maintenance Mode
@@ -289,6 +303,7 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return localStorage.getItem('kcet_admin_security_key') || DEFAULT_SYSTEM_SECURITY_KEY;
   });
   const [leaderboardResetAt, setLeaderboardResetAt] = useState<number>(0);
+  const [latestShutdownRequest, setLatestShutdownRequest] = useState<ShutdownRequestLifecycle | null>(null);
 
   // 🛠️ App-Wide Maintenance Mode State
   const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState<number>(() => {
@@ -1341,6 +1356,7 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
       }
 
+      await refreshShutdownStatus();
       return {
         success: true,
         message: data?.message || 'Shutdown request submitted. Owner approval pending.'
@@ -1352,6 +1368,32 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
     }
   };
+
+  const refreshShutdownStatus = async () => {
+    try {
+      const res = await fetch('https://kcet-password-reset.vercel.app/api/shutdown/status');
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.latestRequest) {
+          setLatestShutdownRequest(data.latestRequest);
+        }
+        if (typeof data?.isShutdown === 'boolean') {
+          setIsSystemShutdown(data.isShutdown);
+        }
+      }
+    } catch (e) {
+      console.warn('[AdminDataContext] could not refresh shutdown status:', e);
+    }
+  };
+
+  // Periodic polling for shutdown request status (every 12 seconds)
+  useEffect(() => {
+    refreshShutdownStatus();
+    const interval = setInterval(() => {
+      refreshShutdownStatus();
+    }, 12000);
+    return () => clearInterval(interval);
+  }, []);
 
   const resetAllLeaderboardXp = async (): Promise<boolean> => {
     if (isResettingLeaderboard) return false;
@@ -3116,6 +3158,8 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         verifySystemSecurityKey,
         setSystemShutdown,
         requestSystemShutdown,
+        latestShutdownRequest,
+        refreshShutdownStatus,
         resetAllLeaderboardXp,
         loginAdminDirectFromShutdown,
         // 🛠️ App Maintenance Mode

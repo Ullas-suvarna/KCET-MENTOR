@@ -140,23 +140,22 @@ export const SystemControlStrip: React.FC = () => {
               <span>{isResettingLeaderboard ? 'Resetting XP...' : 'Reset Leaderboard'}</span>
             </button>
 
-            {isSystemShutdown && (
-              <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-950/80 border border-red-500/40 text-[11px] font-bold text-red-300">
-                <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
-                <span>Portals Offline (Maintenance)</span>
+            {/* Live Status Pill always visible */}
+            {isSystemShutdown ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-950/80 border border-red-500/40 text-[11px] font-bold text-red-300">
+                <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                <span>Portals Offline (Approved by Owner)</span>
               </span>
-            )}
-
-            {!isSystemShutdown && latestShutdownRequest && latestShutdownRequest.status === 'pending' && (
-              <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-950/80 border border-amber-500/40 text-[11px] font-bold text-amber-300">
-                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+            ) : latestShutdownRequest && latestShutdownRequest.status === 'pending' ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-950/80 border border-amber-500/40 text-[11px] font-bold text-amber-300">
+                <span className={`w-2 h-2 rounded-full shrink-0 ${latestShutdownRequest.isSeen ? 'bg-sky-400' : 'bg-amber-400'} animate-pulse`} />
                 <span>
                   {latestShutdownRequest.isSeen
-                    ? 'Owner Seen 👁️'
-                    : 'Owner Request Sent ✉️'}
+                    ? 'Request Status: 👁️ Seen by Owner'
+                    : 'Request Status: ✉️ Sent to Owner'}
                 </span>
               </span>
-            )}
+            ) : null}
           </div>
 
           {/* Right: System Shutdown Toggle */}
@@ -170,7 +169,11 @@ export const SystemControlStrip: React.FC = () => {
                 {isSystemShutdown ? 'Shutdown ON' : 'System Online'}
               </div>
               <div className="text-[10px] text-slate-300">
-                {isSystemShutdown ? 'Portals Locked' : 'Request Shutdown'}
+                {isSystemShutdown 
+                  ? 'Portals Locked' 
+                  : (latestShutdownRequest && latestShutdownRequest.status === 'pending'
+                      ? (latestShutdownRequest.isSeen ? 'Owner Seen 👁️' : 'Request Sent ✉️')
+                      : 'Request Shutdown')}
               </div>
             </div>
 

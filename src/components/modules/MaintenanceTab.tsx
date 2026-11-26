@@ -34,6 +34,7 @@ export const MaintenanceTab: React.FC = () => {
     resetAllLeaderboardXp,
     verifySystemSecurityKey,
     setSystemShutdown,
+    requestSystemShutdown,
     notifySuccess,
     notifyError
   } = useAdminData();
@@ -69,6 +70,7 @@ export const MaintenanceTab: React.FC = () => {
   const [showShutdownConfirm, setShowShutdownConfirm] = useState(false);
   const [showSecurityKeyDialog, setShowSecurityKeyDialog] = useState(false);
   const [pendingShutdownState, setPendingShutdownState] = useState(false);
+  const [isRequestingShutdown, setIsRequestingShutdown] = useState(false);
   const [securityKeyInput, setSecurityKeyInput] = useState('');
   const [keyError, setKeyError] = useState<string | null>(null);
   const [isVerifyingKey, setIsVerifyingKey] = useState(false);
@@ -174,11 +176,33 @@ export const MaintenanceTab: React.FC = () => {
     setShowShutdownConfirm(true);
   };
 
-  const handleProceedToShutdownKey = () => {
-    setShowShutdownConfirm(false);
-    setSecurityKeyInput('');
-    setKeyError(null);
-    setShowSecurityKeyDialog(true);
+  const handleProceedToShutdownKey = async () => {
+    if (pendingShutdownState) {
+      // Admin requests shutdown -> sends request to backend -> owner approval email
+      setIsRequestingShutdown(true);
+      try {
+        const res = await requestSystemShutdown('Requested via Web Admin Panel Maintenance Tab');
+        setShowShutdownConfirm(false);
+        if (res.success) {
+          notifySuccess(
+            'Shutdown request submitted successfully! An approval email has been sent to the application owner (ullassuvarna67@gmail.com). Portals remain active until approved.',
+            'Owner Approval Pending'
+          );
+        } else {
+          notifyError(res.message);
+        }
+      } catch (err: any) {
+        notifyError(err?.message || 'Failed to submit shutdown request.');
+      } finally {
+        setIsRequestingShutdown(false);
+      }
+    } else {
+      // Restoring -> proceed to security key verification
+      setShowShutdownConfirm(false);
+      setSecurityKeyInput('');
+      setKeyError(null);
+      setShowSecurityKeyDialog(true);
+    }
   };
 
   const handleVerifyShutdownKey = async (e?: React.FormEvent) => {
@@ -492,7 +516,7 @@ export const MaintenanceTab: React.FC = () => {
                 {isSystemShutdown ? 'Shutdown ON' : 'System Online'}
               </div>
               <div className="text-[10px] text-slate-400 font-medium">
-                {isSystemShutdown ? 'Portals Locked' : 'Tap to Shutdown'}
+                {isSystemShutdown ? 'Portals Locked' : 'Request Shutdown'}
               </div>
             </div>
 
@@ -728,15 +752,17 @@ export const MaintenanceTab: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-bold text-white">
-                  {pendingShutdownState ? 'System Shutdown' : 'Restore System'}
+                  {pendingShutdownState ? 'Request Application Shutdown' : 'Restore System Portals?'}
                 </h3>
-                <p className="text-xs text-slate-400">Security Authorization Required</p>
+                <p className="text-xs text-slate-400">
+                  {pendingShutdownState ? 'Owner Approval Required' : 'Security Authorization Required'}
+                </p>
               </div>
             </div>
 
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
               {pendingShutdownState 
-                ? 'Are you sure to shut down all student and mentor portals? (Portals will show Service Not Available).'
+                ? 'Are you sure you want to request shutdown of the KCET GenZ Student and Mentor Portals? This request requires approval from the application owner.'
                 : 'Are you sure you want to restore student and mentor portals online?'}
             </p>
 
@@ -744,18 +770,21 @@ export const MaintenanceTab: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowShutdownConfirm(false)}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white transition-colors cursor-pointer"
+                disabled={isRequestingShutdown}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleProceedToShutdownKey}
-                className={`px-4 py-2 rounded-xl text-xs font-extrabold text-white shadow transition-all cursor-pointer ${
+                disabled={isRequestingShutdown}
+                className={`px-4 py-2 rounded-xl text-xs font-extrabold text-white shadow transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-60 ${
                   pendingShutdownState ? 'bg-red-600 hover:bg-red-500' : 'bg-emerald-600 hover:bg-emerald-500'
                 }`}
               >
-                Yes, Proceed
+                {isRequestingShutdown && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{pendingShutdownState ? 'Request Shutdown' : 'Restore Portals'}</span>
               </button>
             </div>
           </div>

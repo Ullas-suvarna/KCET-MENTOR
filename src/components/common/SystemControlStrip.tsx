@@ -9,6 +9,7 @@ export const SystemControlStrip: React.FC = () => {
     resetAllLeaderboardXp, 
     verifySystemSecurityKey, 
     setSystemShutdown,
+    requestSystemShutdown,
     notifySuccess,
     notifyError
   } = useAdminData();
@@ -18,8 +19,9 @@ export const SystemControlStrip: React.FC = () => {
   const [showShutdownConfirmDialog, setShowShutdownConfirmDialog] = useState(false);
   const [showSecurityKeyDialog, setShowSecurityKeyDialog] = useState(false);
 
-  // Security Key Input State
+  // Security Key & Request States
   const [pendingTargetState, setPendingTargetState] = useState<boolean>(false);
+  const [isRequestingShutdown, setIsRequestingShutdown] = useState(false);
   const [securityKeyInput, setSecurityKeyInput] = useState('');
   const [keyVisible, setKeyVisible] = useState(false);
   const [isVerifyingKey, setIsVerifyingKey] = useState(false);
@@ -47,13 +49,35 @@ export const SystemControlStrip: React.FC = () => {
     setShowShutdownConfirmDialog(true);
   };
 
-  // Handle Proceeding to Security Key
-  const handleConfirmShutdownPrompt = () => {
-    setShowShutdownConfirmDialog(false);
-    setSecurityKeyInput('');
-    setKeyError(null);
-    setKeyVisible(false);
-    setShowSecurityKeyDialog(true);
+  // Handle Shutdown / Request Action
+  const handleConfirmShutdownPrompt = async () => {
+    if (pendingTargetState) {
+      // Admin requests shutdown -> sends request to backend -> owner approval email
+      setIsRequestingShutdown(true);
+      try {
+        const res = await requestSystemShutdown('Requested via Web Admin Panel System Control Strip');
+        setShowShutdownConfirmDialog(false);
+        if (res.success) {
+          notifySuccess(
+            'Shutdown request submitted successfully! An approval email has been sent to the application owner (ullassuvarna67@gmail.com). Portals remain active until approved.',
+            'Owner Approval Pending'
+          );
+        } else {
+          notifyError(res.message);
+        }
+      } catch (err: any) {
+        notifyError(err?.message || 'Failed to submit shutdown request.');
+      } finally {
+        setIsRequestingShutdown(false);
+      }
+    } else {
+      // Turning OFF / Restoring -> Proceed to security key verification
+      setShowShutdownConfirmDialog(false);
+      setSecurityKeyInput('');
+      setKeyError(null);
+      setKeyVisible(false);
+      setShowSecurityKeyDialog(true);
+    }
   };
 
   // Handle Security Key Submission
@@ -133,7 +157,7 @@ export const SystemControlStrip: React.FC = () => {
                 {isSystemShutdown ? 'Shutdown ON' : 'System Online'}
               </div>
               <div className="text-[10px] text-slate-300">
-                {isSystemShutdown ? 'Portals Locked' : 'Tap to Shutdown'}
+                {isSystemShutdown ? 'Portals Locked' : 'Request Shutdown'}
               </div>
             </div>
 
@@ -226,15 +250,17 @@ export const SystemControlStrip: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-bold text-white">
-                  {pendingTargetState ? 'System Shutdown' : 'Restore System'}
+                  {pendingTargetState ? 'Request Application Shutdown' : 'Restore System Portals?'}
                 </h3>
-                <p className="text-xs text-slate-400">Security Authorization Required</p>
+                <p className="text-xs text-slate-400">
+                  {pendingTargetState ? 'Owner Approval Required' : 'Security Authorization Required'}
+                </p>
               </div>
             </div>
 
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
               {pendingTargetState 
-                ? 'Are you sure to reset the leaderboard? (Shutting down will lock all Student and Mentor portals and display Service Not Available).' 
+                ? 'Are you sure you want to request shutdown of the KCET GenZ Student and Mentor Portals? This request requires approval from the application owner.' 
                 : 'Are you sure you want to restore student and mentor portals online?'}
             </p>
 
@@ -242,18 +268,21 @@ export const SystemControlStrip: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowShutdownConfirmDialog(false)}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                disabled={isRequestingShutdown}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleConfirmShutdownPrompt}
-                className={`px-4 py-2 rounded-xl text-xs font-extrabold text-white shadow transition-all cursor-pointer ${
+                disabled={isRequestingShutdown}
+                className={`px-4 py-2 rounded-xl text-xs font-extrabold text-white shadow transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-60 ${
                   pendingTargetState ? 'bg-red-600 hover:bg-red-500' : 'bg-emerald-600 hover:bg-emerald-500'
                 }`}
               >
-                Yes, Proceed
+                {isRequestingShutdown && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{pendingTargetState ? 'Request Shutdown' : 'Yes, Proceed'}</span>
               </button>
             </div>
           </div>

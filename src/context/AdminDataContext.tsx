@@ -77,6 +77,7 @@ interface AdminDataContextType {
   leaderboardResetAt: number;
   verifySystemSecurityKey: (enteredKey: string) => Promise<boolean>;
   setSystemShutdown: (enabled: boolean) => Promise<boolean>;
+  requestSystemShutdown: (reason?: string) => Promise<{ success: boolean; message: string }>;
   resetAllLeaderboardXp: () => Promise<boolean>;
   loginAdminDirectFromShutdown: (key: string) => Promise<boolean>;
   // 🛠️ App Maintenance Mode
@@ -1307,6 +1308,49 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setIsSystemShutdown(enabled);
     localStorage.setItem('kcet_admin_system_shutdown', String(enabled));
     return fsOk || true;
+  };
+
+  const requestSystemShutdown = async (reason?: string): Promise<{ success: boolean; message: string }> => {
+    try {
+      const user = auth.currentUser;
+      if (!user) {
+        return {
+          success: false,
+          message: 'Administrator session is not active. Please sign in with Firebase.'
+        };
+      }
+
+      const idToken = await user.getIdToken(true);
+      const res = await fetch('https://kcet-password-reset.vercel.app/api/shutdown/request', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          shutdownMode: 'temporary',
+          reason: reason || 'Requested from KCET GenZ Web Admin'
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        return {
+          success: false,
+          message: data?.error || `Request failed with HTTP ${res.status}`
+        };
+      }
+
+      return {
+        success: true,
+        message: data?.message || 'Shutdown request submitted. Owner approval pending.'
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'Network error sending shutdown request.'
+      };
+    }
   };
 
   const resetAllLeaderboardXp = async (): Promise<boolean> => {
@@ -3071,6 +3115,7 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         leaderboardResetAt,
         verifySystemSecurityKey,
         setSystemShutdown,
+        requestSystemShutdown,
         resetAllLeaderboardXp,
         loginAdminDirectFromShutdown,
         // 🛠️ App Maintenance Mode

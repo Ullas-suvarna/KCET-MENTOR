@@ -33,6 +33,7 @@ import {
   INITIAL_ANNOUNCEMENTS,
   INITIAL_NOTIFICATIONS,
   INITIAL_STUDENTS,
+  DEFAULT_BENCHMARK_STUDENTS,
   INITIAL_STUDENT_TEST_RESULTS,
   INITIAL_HELPLINES,
   INITIAL_RECEIPTS,
@@ -46,7 +47,7 @@ import {
 import { ToastContainer, ToastItem, ToastType } from '../components/common/Toast';
 import { ConfirmModal, ConfirmDialogState } from '../components/common/ConfirmModal';
 import { db, rtdb, auth, signInWithEmailAndPassword, signOut, collection, doc, getDoc, getDocs, setDoc, deleteDoc, updateDoc, onSnapshot, writeBatch, ref, rtdbSet, rtdbGet, rtdbUpdate, onValue, ADMIN_IDENTIFIER } from '../services/firebase';
-import { deduplicateStudentProfiles } from '../utils/studentDedup';
+import { deduplicateStudentProfiles, RawStudent } from '../utils/studentDedup';
 import { 
   DEFAULT_SYSTEM_SECURITY_KEY, 
   resolveEffectiveSecurityKey, 
@@ -265,7 +266,7 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [rankTiers, setRankTiers] = useState<RankVsMarksTier[]>(INITIAL_RANK_VS_MARKS);
   const [announcements, setAnnouncements] = useState<Announcement[]>(INITIAL_ANNOUNCEMENTS);
   const [notifications, setNotifications] = useState<Notification[]>(INITIAL_NOTIFICATIONS);
-  const [students, setStudents] = useState<User[]>(INITIAL_STUDENTS);
+  const [students, setStudents] = useState<User[]>(DEFAULT_BENCHMARK_STUDENTS);
   const [studentTestResults, setStudentTestResults] = useState<StudentTestResult[]>(INITIAL_STUDENT_TEST_RESULTS);
   const [helplines, setHelplines] = useState<Helpline[]>(INITIAL_HELPLINES);
   const [receipts, setReceipts] = useState<PaymentReceipt[]>(INITIAL_RECEIPTS);
@@ -771,19 +772,27 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       } catch (e) {
         console.warn('Challenge listeners notice:', e);
       }
-      // 10. Users / Students — Multi-source merge with full deduplication
-      // Combines /users + /user_accounts + /user_profiles + /premium_students through the
-      // 5-way clustering algorithm and filters /deleted_students in real time.
+      // 10. Users / Students — Exact 1-to-1 mirror of Android's
+      // FirebaseService.observeAllUserProfiles() + MainViewModel.allStudents
       {
-        let rawUsers:    (Partial<User> & { docId?: string })[] = [];
-        let rawAccounts: (Partial<User> & { docId?: string })[] = [];
-        let rawProfiles: (Partial<User> & { docId?: string })[] = [];
-        let rawPremium:  (Partial<User> & { docId?: string })[] = [];
-        let deletedSet:  Set<string> = new Set();
+        let rawUsers:       RawStudent[] = [];
+        let rawAccounts:    RawStudent[] = [];
+        let rawLeaderboard: RawStudent[] = [];
+        let rawTestStudents: RawStudent[] = [];
+        let rawReceiptStudents: RawStudent[] = [];
+        let premiumSet:     Set<string> = new Set();
+        let deletedSet:     Set<string> = new Set();
 
         const mergeAndEmit = () => {
-          const combined = [...rawUsers, ...rawAccounts, ...rawProfiles, ...rawPremium];
-          let unique: User[] = deduplicateStudentProfiles(combined, deletedSet);
+          const combined: RawStudent[] = [
+            ...rawUsers,
+            ...rawAccounts,
+            ...rawLeaderboard,
+            ...rawTestStudents,
+            ...rawReceiptStudents,
+            ...DEFAULT_BENCHMARK_STUDENTS.map(s => ({ ...s })),
+          ];
+          let unique: User[] = deduplicateStudentProfiles(combined, deletedSet, premiumSet);
 
           // Apply any pending admin overrides so the UI reflects edits instantly.
           // The override is cleared once Firestore confirms the write via onSnapshot.
@@ -818,15 +827,50 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           mergeAndEmit();
         }, () => {}));
 
-        // 10c. /user_profiles (shared profile & credentials collection written by Android App)
-        unsubs.push(onSnapshot(collection(db, 'user_profiles'), (snap) => {
-          rawProfiles = snap.docs.map(d => ({ docId: d.id, ...(d.data() as any) }));
+        // 10c. /premium_students — registry ONLY (used as premiumSet lookup, NOT as raw student rows)
+        unsubs.push(onSnapshot(collection(db, 'premium_students'), (snap) => {
+          const nextPrem = new Set<string>();
+          snap.docs.forEach(d => {
+            const data = d.data() as any;
+            const isPrem = data?.isPremium !== undefined ? Boolean(data.isPremium)
+              : (data?.premium !== undefined ? Boolean(data.premium) : true);
+            if (isPrem) {
+              nextPrem.add(d.id);
+              nextPrem.add(d.id.toLowerCase());
+              if (data.uid) { nextPrem.add(String(data.uid).trim()); nextPrem.add(String(data.uid).trim().toLowerCase()); }
+              if (data.email) {
+                const em = String(data.email).trim().toLowerCase();
+                nextPrem.add(em);
+                nextPrem.add(toSafeKey(em));
+              }
+              if (data.studentId) {
+                const sid = String(data.studentId).trim();
+                nextPrem.add(sid);
+                nextPrem.add(sid.toLowerCase());
+              }
+            }
+          });
+          premiumSet = nextPrem;
           mergeAndEmit();
         }, () => {}));
 
-        // 10d. /premium_students (registry of active/revoked premium students)
-        unsubs.push(onSnapshot(collection(db, 'premium_students'), (snap) => {
-          rawPremium = snap.docs.map(d => ({ docId: d.id, ...(d.data() as any) }));
+        // 10d. /leaderboard — include ranked students (excluding mentors/admins), matching MainViewModel.kt
+        unsubs.push(onSnapshot(collection(db, 'leaderboard'), (snap) => {
+          rawLeaderboard = snap.docs
+            .map(d => ({ docId: d.id, ...(d.data() as any) }))
+            .filter(d => {
+              const nm = String(d.name || '').trim().toLowerCase();
+              return nm.length > 0 && !nm.includes('mentor') && !nm.includes('admin');
+            })
+            .map(d => ({
+              uid: d.uid || d.docId,
+              docId: d.docId,
+              name: d.name,
+              email: d.email || '',
+              kcetTargetRank: d.kcetTargetRank || 'Under 1000',
+              isPremium: false,
+              registrationDate: '2026',
+            }));
           mergeAndEmit();
         }, () => {}));
 
@@ -842,67 +886,93 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setDeletedStudents(snap.docs.map(d => d.data() as DeletedStudent));
           mergeAndEmit();
         }, () => {}));
+
+        // 11. Test Results (also feeds rawTestStudents to match MainViewModel.kt)
+        unsubs.push(onSnapshot(collection(db, 'test_results'), (snap) => {
+          if (!snap.empty) {
+            const list: StudentTestResult[] = snap.docs.map(d => {
+              const data = d.data();
+              // Normalize Android field names → web field names so the filter
+              // and display logic works regardless of which platform wrote the doc.
+              return {
+                id: d.id,
+                // Identity — prefer Android fields, fall back to web fields
+                studentUid:   data.userId      || data.studentUid   || '',
+                studentName:  data.userName    || data.studentName  || '',
+                studentEmail: (data.userEmail  || data.studentEmail || '').toLowerCase(),
+                studentId:    data.studentId   || '',
+                // Test metadata
+                testSetId:    data.attemptId   || data.testSetId    || d.id,
+                testTitle:    data.testName    || data.testTitle    || 'Unnamed Test',
+                // Scores
+                score:        Number(data.score        || 0),
+                maxScore:     Number(data.totalQuestions || data.maxScore || 0),
+                correctCount: Number(data.correctCount || 0),
+                wrongCount:   Number(data.wrongCount   || 0),
+                unansweredCount: Number(data.unansweredCount ?? 0),
+                percentage:   Number(data.percentage   || 0),
+                timeTakenSeconds: Number(data.timeTakenSeconds || 0),
+                // Timestamp — convert epoch ms to readable date string
+                timestamp:    data.timestamp || 0,
+                attemptDate:  data.attemptDate || (
+                  data.timestamp
+                    ? new Date(data.timestamp).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+                    : ''
+                ),
+                // Keep raw Android fields too (for reference)
+                userId:    data.userId,
+                userName:  data.userName,
+                userEmail: data.userEmail,
+                testName:  data.testName,
+                totalQuestions: data.totalQuestions,
+                attemptId: data.attemptId,
+              } as StudentTestResult;
+            });
+            // Sort newest first
+            list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+            setStudentTestResults(list);
+
+            rawTestStudents = list
+              .filter(t => (t.studentName || '').trim().length > 0 && t.studentName !== 'Guest')
+              .map(t => ({
+                uid: (t.studentUid || '').trim() || `test_${t.id}`,
+                name: t.studentName,
+                email: t.studentEmail || '',
+                studentId: t.studentId || '',
+                isPremium: false,
+                registrationDate: '2026',
+              }));
+            mergeAndEmit();
+          }
+        }, () => {}));
+
+        // 13. Payment Receipts (also feeds rawReceiptStudents to match MainViewModel.kt)
+        // Note: 12. Helplines stays right below
+        unsubs.push(onSnapshot(collection(db, 'payment_receipts'), (snap) => {
+          if (!snap.empty) {
+            const list: PaymentReceipt[] = [];
+            snap.forEach(d => list.push({ receiptId: d.id, ...d.data() } as PaymentReceipt));
+            setReceipts(list);
+
+            rawReceiptStudents = list
+              .filter(r => (r.userName || '').trim().length > 0)
+              .map(r => ({
+                uid: (r.userId || '').trim() || `receipt_${r.receiptId}`,
+                name: r.userName,
+                email: (r.userEmail || r.userPhone || '').trim(),
+                isPremium: r.status === 'VERIFIED',
+                registrationDate: '2026',
+              }));
+            mergeAndEmit();
+          }
+        }, () => {}));
       }
-      // 11. Test Results
-      unsubs.push(onSnapshot(collection(db, 'test_results'), (snap) => {
-        if (!snap.empty) {
-          const list: StudentTestResult[] = snap.docs.map(d => {
-            const data = d.data();
-            // Normalize Android field names → web field names so the filter
-            // and display logic works regardless of which platform wrote the doc.
-            return {
-              id: d.id,
-              // Identity — prefer Android fields, fall back to web fields
-              studentUid:   data.userId      || data.studentUid   || '',
-              studentName:  data.userName    || data.studentName  || '',
-              studentEmail: (data.userEmail  || data.studentEmail || '').toLowerCase(),
-              studentId:    data.studentId   || '',
-              // Test metadata
-              testSetId:    data.attemptId   || data.testSetId    || d.id,
-              testTitle:    data.testName    || data.testTitle    || 'Unnamed Test',
-              // Scores
-              score:        Number(data.score        || 0),
-              maxScore:     Number(data.totalQuestions || data.maxScore || 0),
-              correctCount: Number(data.correctCount || 0),
-              wrongCount:   Number(data.wrongCount   || 0),
-              unansweredCount: Number(data.unansweredCount ?? 0),
-              percentage:   Number(data.percentage   || 0),
-              timeTakenSeconds: Number(data.timeTakenSeconds || 0),
-              // Timestamp — convert epoch ms to readable date string
-              timestamp:    data.timestamp || 0,
-              attemptDate:  data.attemptDate || (
-                data.timestamp
-                  ? new Date(data.timestamp).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
-                  : ''
-              ),
-              // Keep raw Android fields too (for reference)
-              userId:    data.userId,
-              userName:  data.userName,
-              userEmail: data.userEmail,
-              testName:  data.testName,
-              totalQuestions: data.totalQuestions,
-              attemptId: data.attemptId,
-            } as StudentTestResult;
-          });
-          // Sort newest first
-          list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-          setStudentTestResults(list);
-        }
-      }, () => {}));
       // 12. Helplines
       unsubs.push(onSnapshot(collection(db, 'helplines'), (snap) => {
         if (!snap.empty) {
           const list: Helpline[] = [];
           snap.forEach(d => list.push({ id: d.id, ...d.data() } as Helpline));
           setHelplines(list);
-        }
-      }, () => {}));
-      // 13. Payment Receipts
-      unsubs.push(onSnapshot(collection(db, 'payment_receipts'), (snap) => {
-        if (!snap.empty) {
-          const list: PaymentReceipt[] = [];
-          snap.forEach(d => list.push({ receiptId: d.id, ...d.data() } as PaymentReceipt));
-          setReceipts(list);
         }
       }, () => {}));
       // 14. Colleges

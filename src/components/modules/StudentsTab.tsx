@@ -51,7 +51,7 @@ export const StudentsTab: React.FC = () => {
   } = useAdminData();
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterMode, setFilterMode] = useState<'ALL' | 'PREMIUM' | 'FREE' | 'BLOCKED'>('ALL');
+  const [filterMode, setFilterMode] = useState<'ALL' | 'PREMIUM' | 'FREE' | 'BLOCKED' | 'LOGGED_OUT' | 'UPDATED'>('ALL');
 
   // Modals State
   const [editingStudent, setEditingStudent] = useState<User | null>(null);
@@ -224,6 +224,8 @@ export const StudentsTab: React.FC = () => {
     if (filterMode === 'PREMIUM' && !s.isPremium) return false;
     if (filterMode === 'FREE' && s.isPremium) return false;
     if (filterMode === 'BLOCKED' && !s.isBlocked) return false;
+    if (filterMode === 'LOGGED_OUT' && (s.isBlocked || !s.isForceLoggedOut)) return false;
+    if (filterMode === 'UPDATED' && !(s.lastProfileUpdateNote && s.lastProfileUpdateNote.trim().length > 0)) return false;
 
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
@@ -280,9 +282,11 @@ export const StudentsTab: React.FC = () => {
             className="px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-800 cursor-pointer"
           >
             <option value="ALL">All Students ({totalCount})</option>
+            <option value="UPDATED">📝 Profile Updated ({students.filter(s => s && s.lastProfileUpdateNote && s.lastProfileUpdateNote.trim().length > 0).length})</option>
             <option value="PREMIUM">👑 Premium Only ({premiumCount})</option>
             <option value="FREE">Free Students</option>
-            <option value="BLOCKED">🚫 Blocked</option>
+            <option value="BLOCKED">🚫 Blocked ({blockedCount})</option>
+            <option value="LOGGED_OUT">🚪 Logged Out ({students.filter(s => s && !s.isBlocked && s.isForceLoggedOut).length})</option>
           </select>
 
           <button

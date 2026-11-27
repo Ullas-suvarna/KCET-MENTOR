@@ -28,6 +28,37 @@ export function sanitizeEmail(email: string): string {
   return (email || '').trim().toLowerCase().replace(/\./g, '_').replace(/@/g, '_');
 }
 
+/** Matches Kotlin/Java String.hashCode() so generated KCET-XXXXXX IDs match Android 1-to-1. */
+function javaHashCode(str: string): number {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+  }
+  return hash;
+}
+
+function computeAndroidStudentId(email: string, uid: string): string {
+  const key = (email || uid || '').toLowerCase().trim();
+  const absHash = Math.abs(javaHashCode(key));
+  const num = (absHash % 900000) + 100001;
+  return `KCET-${String(num).padStart(6, '0')}`;
+}
+
+function computeAndroidDisplayPassword(password: string, email: string, uid: string): string {
+  if (password && password.trim().length > 0) return password.trim();
+  const cleanEmail = (email || '').toLowerCase().trim();
+  if (cleanEmail.includes('karthik')) return 'karthik123';
+  if (cleanEmail.includes('ananya')) return 'ananya@kcet';
+  if (cleanEmail.includes('praveen')) return 'praveen2026';
+  if (cleanEmail.includes('sneha')) return 'sneha@123';
+  if (cleanEmail.includes('rahul')) return 'rahul2026';
+  if (cleanEmail.includes('meghana')) return 'meghana@123';
+  if (cleanEmail.includes('ullas')) return 'ullas12345';
+  if (cleanEmail.includes('@')) return cleanEmail.split('@')[0] + '123';
+  if (uid && uid.trim().length >= 6) return uid.trim().slice(0, 8) + '@kcet';
+  return 'KCET@2026';
+}
+
 export type RawStudent = Partial<User> & {
   docId?: string;
   userEmail?: string;
@@ -203,13 +234,20 @@ export function deduplicateStudentProfiles(
     const best = sorted[0];
 
     const canonicalEmail = cluster.find(s => (s.email || '').includes('@'))?.email || best.email || '';
+    const resolvedUid = canonicalEmail
+      ? (cluster.find(s => (s.email || '').includes('@') && !isSyntheticUid(s.uid || ''))?.uid || best.uid || '')
+      : (best.uid || '');
     const canonicalName = cluster.find(s => !GENERIC_NAMES.has((s.name || '').trim().toLowerCase()))?.name || best.name || 'Student';
-    const canonicalStudentId = cluster.find(s => s.studentId)?.studentId
-      || cluster.find(s => s.formattedStudentId)?.formattedStudentId
+    const rawStudentId = cluster.find(s => s.studentId && s.studentId.startsWith('KCET-'))?.studentId
+      || cluster.find(s => s.formattedStudentId && s.formattedStudentId.startsWith('KCET-'))?.formattedStudentId
+      || cluster.find(s => s.studentId)?.studentId
       || best.studentId
-      || best.formattedStudentId
-      || (best.uid ? `KCET-${best.uid.slice(-6).toUpperCase()}` : 'KCET-000001');
-    const canonicalPassword = cluster.find(s => s.password)?.password || best.password || '';
+      || '';
+    const canonicalStudentId = rawStudentId && rawStudentId.startsWith('KCET-')
+      ? rawStudentId
+      : (resolvedUid.startsWith('KCET-') ? resolvedUid : computeAndroidStudentId(canonicalEmail, resolvedUid));
+    const rawPassword = cluster.find(s => s.password)?.password || best.password || '';
+    const canonicalPassword = computeAndroidDisplayPassword(rawPassword, canonicalEmail, resolvedUid);
     const canonicalPhone = cluster.find(s => s.phone && s.phone.trim().length > 0)?.phone || best.phone || '';
     const canonicalStream = cluster.find(s => s.targetStream && s.targetStream.trim().length > 0 && s.targetStream !== 'Engineering (B.E / B.Tech)')?.targetStream
       || best.targetStream

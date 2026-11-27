@@ -34,6 +34,7 @@ import {
   INITIAL_NOTIFICATIONS,
   INITIAL_STUDENTS,
   DEFAULT_BENCHMARK_STUDENTS,
+  DEFAULT_LEADERBOARD_STUDENTS,
   INITIAL_STUDENT_TEST_RESULTS,
   INITIAL_HELPLINES,
   INITIAL_RECEIPTS,
@@ -787,6 +788,7 @@ export const AdminDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           const combined: RawStudent[] = [
             ...rawUsers,
             ...rawAccounts,
+            ...DEFAULT_LEADERBOARD_STUDENTS.map(s => ({ ...s })),
             ...rawLeaderboard,
             ...rawTestStudents,
             ...rawReceiptStudents,
